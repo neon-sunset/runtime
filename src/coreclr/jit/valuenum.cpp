@@ -13341,8 +13341,8 @@ bool Compiler::GetObjectHandleAndOffset(GenTree* tree, ssize_t* byteOffset, CORI
 }
 
 //----------------------------------------------------------------------------------
-// fgValueNumberConstLoad: Try to detect const_immutable_array[cns_index] tree
-//    and apply a constant VN representing given element at cns_index in that array.
+// fgValueNumberImmutableLoad: Try to assign a constant or invariant VN to a load
+//    from immutable storage.
 //
 // Arguments:
 //    tree - the GT_IND node
@@ -13350,7 +13350,7 @@ bool Compiler::GetObjectHandleAndOffset(GenTree* tree, ssize_t* byteOffset, CORI
 // Return Value:
 //    true if the pattern was recognized and a new VN is assigned
 //
-bool Compiler::fgValueNumberConstLoad(GenTreeIndir* tree)
+bool Compiler::fgValueNumberImmutableLoad(GenTreeIndir* tree)
 {
     if (!tree->gtVNPair.BothEqual())
     {
@@ -13381,6 +13381,25 @@ bool Compiler::fgValueNumberConstLoad(GenTreeIndir* tree)
                 ValueNum vn = vnStore->VNForGenericCon(tree->TypeGet(), buffer);
                 tree->gtVNPair.SetBoth(vn);
                 return true;
+            }
+
+            if (tree->TypeIs(TYP_REF) &&
+                info.compCompHnd->getStaticFieldContent(fieldHandle, buffer, size, (int)byteOffset,
+                                                        /* ignoreMovableObjects */ false))
+            {
+                CORINFO_OBJECT_HANDLE objHandle = NO_OBJECT_HANDLE;
+                memcpy(&objHandle, buffer, TARGET_POINTER_SIZE);
+                if (objHandle != NO_OBJECT_HANDLE)
+                {
+                    // The query above folds null and frozen references. This query also accepts
+                    // movable objects, so only use the handle to prove the reference is non-null.
+                    ValueNumPair addrNvnp;
+                    ValueNumPair addrXvnp;
+                    vnStore->VNPUnpackExc(tree->Addr()->gtVNPair, &addrNvnp, &addrXvnp);
+                    tree->gtVNPair = vnStore->VNPairForFunc(TYP_REF, VNF_InvariantNonNullLoad, addrNvnp);
+                    tree->gtVNPair = vnStore->VNPWithExc(tree->gtVNPair, addrXvnp);
+                    return true;
+                }
             }
         }
     }
@@ -13707,9 +13726,9 @@ void Compiler::fgValueNumberTree(GenTree* tree)
                 {
                     // TYP_REF check to improve TP since we mostly target invariant loads of
                     // frozen objects here
-                    if (addr->TypeIs(TYP_REF) && fgValueNumberConstLoad(tree->AsIndir()))
+                    if (addr->TypeIs(TYP_REF) && fgValueNumberImmutableLoad(tree->AsIndir()))
                     {
-                        // VN is assigned inside fgValueNumberConstLoad
+                        // VN is assigned inside fgValueNumberImmutableLoad
                     }
                     else if (addr->IsIconHandle(GTF_ICON_STATIC_BOX_PTR))
                     {
@@ -13770,9 +13789,9 @@ void Compiler::fgValueNumberTree(GenTree* tree)
                 ssize_t   offset   = 0;
                 VNFuncApp funcApp{VNF_COUNT};
 
-                if (fgValueNumberConstLoad(tree->AsIndir()))
+                if (fgValueNumberImmutableLoad(tree->AsIndir()))
                 {
-                    // VN is assigned inside fgValueNumberConstLoad
+                    // VN is assigned inside fgValueNumberImmutableLoad
                 }
                 else if (vnStore->GetVNFunc(addrNvnp.GetLiberal(), &funcApp) && (funcApp.FuncIs(VNF_PtrToStatic)))
                 {
